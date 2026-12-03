@@ -43,6 +43,27 @@ Plugin to leverage an Azure Blob Storage bucket as kestra's internal storage lay
 ![Kestra orchestrator](https://kestra.io/video.gif)
 
 
+## Proxy
+
+To reach Azure through an HTTP proxy (with optional Basic authentication), configure `proxy` in the storage configuration. It applies to both Blob Storage and Microsoft Entra ID token calls; local identity endpoints (`169.254.169.254`, `localhost`, `127.0.0.1`) never use the proxy.
+
+```yaml
+kestra:
+  storage:
+    type: azure
+    azure:
+      endpoint: "https://myaccount.blob.core.windows.net"
+      container: my-container
+      proxy:
+        type: HTTP           # HTTP (default) or SOCKS
+        address: proxy.example.com
+        port: 3128
+        username: kestra     # optional, set together with password
+        password: secret     # optional
+        nonProxyHosts: "*.internal.example.com"  # optional, `|`-separated
+```
+
+
 ## Documentation
 * Full documentation can be found under [kestra.io/docs](https://kestra.io/docs)
 * Documentation for developing a plugin is included in the [Plugin Developer Guide](https://kestra.io/docs/plugin-developer-guide/).
