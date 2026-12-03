@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpMethod;
 import com.azure.core.http.HttpRequest;
-import com.azure.core.http.ProxyOptions;
 import com.azure.core.util.Context;
 
 import io.kestra.core.serializers.JacksonMapper;
@@ -59,7 +58,7 @@ class AzureClientFactoryProxyTest {
     }
 
     @Test
-    void shouldAuthenticateAgainstProxyAfter407() {
+    void shouldSendCredentialsPreemptivelyOnFirstConnect() {
         HttpClient client = AzureClientFactory.proxyHttpClient(config(proxy(null))).orElseThrow();
 
         assertThrows(
@@ -68,10 +67,29 @@ class AzureClientFactoryProxyTest {
             )
         );
 
-        assertTrue(proxyRequests.size() >= 2, "expected a 407 round trip, got " + proxyRequests);
+        assertFalse(proxyRequests.isEmpty());
         assertTrue(proxyRequests.get(0).startsWith("CONNECT acct.blob.core.windows.net:443"), proxyRequests.get(0));
-        assertTrue(proxyRequests.get(0).endsWith("|null"), "first CONNECT must be unauthenticated");
-        assertTrue(proxyRequests.stream().anyMatch(r -> r.endsWith("|" + EXPECTED_AUTH)));
+        assertTrue(proxyRequests.get(0).endsWith("|" + EXPECTED_AUTH), "first CONNECT must carry credentials: " + proxyRequests.get(0));
+        assertTrue(proxyRequests.stream().noneMatch(r -> !r.startsWith("CONNECT")), "no plain request may reach the proxy: " + proxyRequests);
+    }
+
+    @Test
+    void shouldSurface407WhenPasswordIsWrong() {
+        HttpClient client = AzureClientFactory.proxyHttpClient(config(proxy(null).toBuilder().password("wrong-pass").build())).orElseThrow();
+
+        var ex = assertThrows(
+            Exception.class, () -> client.sendSync(
+                new HttpRequest(HttpMethod.GET, "https://acct.blob.core.windows.net/"), Context.NONE
+            )
+        );
+
+        StringBuilder chain = new StringBuilder();
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            chain.append(t.getMessage()).append('\n');
+        }
+        assertTrue(chain.toString().contains("407"), chain.toString());
+        assertFalse(chain.toString().contains("wrong-pass"));
+        assertTrue(proxyRequests.stream().noneMatch(r -> !r.startsWith("CONNECT")), proxyRequests.toString());
     }
 
     @Test
@@ -110,17 +128,16 @@ class AzureClientFactoryProxyTest {
     }
 
     @Test
-    void shouldAlwaysExcludeLocalIdentityEndpoints() {
-        ProxyOptions options = AzureClientFactory.proxyOptions(proxy("foo.example.com"));
-        // ProxyOptions stores the hosts as a regex, with each host quoted
-        assertEquals(
-            "(169\\.254\\.169\\.254)|(localhost)|(127\\.0\\.0\\.1)|(foo\\.example\\.com)",
-            options.getNonProxyHosts()
-        );
-        assertEquals(
-            "(169\\.254\\.169\\.254)|(localhost)|(127\\.0\\.0\\.1)",
-            AzureClientFactory.proxyOptions(proxy(null)).getNonProxyHosts()
-        );
+    void shouldConvertNonProxyHostsToRegex() {
+        var regex = java.util.regex.Pattern.compile(AzureClientFactory.nonProxyHostsRegex("*.internal.corp|foo.example.com"));
+
+        for (String direct : List.of("169.254.169.254", "localhost", "127.0.0.1", "a.internal.corp", "foo.example.com")) {
+            assertTrue(regex.matcher(direct).matches(), direct);
+        }
+        for (String proxied : List.of("acct.blob.core.windows.net", "internal.corp.evil.com", "fooXexample.com", "169x254x169x254")) {
+            assertFalse(regex.matcher(proxied).matches(), proxied);
+        }
+        assertTrue(java.util.regex.Pattern.compile(AzureClientFactory.nonProxyHostsRegex(null)).matcher("localhost").matches());
     }
 
     @Test
@@ -216,17 +233,23 @@ class AzureClientFactoryProxyTest {
                 }
 
                 proxyRequests.add(requestLine + "|" + auth);
+                var out = socket.getOutputStream();
+                if (!requestLine.startsWith("CONNECT")) {
+                    // like squid: a plain request on a proxy connection is rejected
+                    out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                    continue;
+                }
                 if (EXPECTED_AUTH.equals(auth)) {
                     // authenticated: stop here, the client fails the tunnel which is all the test needs
                     return;
                 }
-                socket.getOutputStream().write(
-                    ("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                // like squid: keep the connection open after the 407
+                out.write(
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"qa\"\r\nContent-Length: 0\r\nProxy-Connection: keep-alive\r\n\r\n"
                         .getBytes(StandardCharsets.ISO_8859_1)
                 );
-                socket.getOutputStream().flush();
-                // like squid, close after the challenge: the client reconnects with credentials
-                return;
+                out.flush();
             }
         } catch (IOException ignored) {
             // client closed the connection

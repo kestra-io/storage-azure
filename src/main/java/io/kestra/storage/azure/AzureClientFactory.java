@@ -1,18 +1,22 @@
 package io.kestra.storage.azure;
 
-import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.util.Arrays;
 import java.util.Optional;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
 
 import com.azure.core.credential.AzureNamedKeyCredential;
 import com.azure.core.http.HttpClient;
-import com.azure.core.http.ProxyOptions;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.util.Configuration;
 import com.azure.identity.DefaultAzureCredential;
 import com.azure.identity.DefaultAzureCredentialBuilder;
 import com.azure.storage.blob.*;
+
+import reactor.netty.transport.ProxyProvider;
 
 public final class AzureClientFactory {
 
@@ -89,6 +93,10 @@ public final class AzureClientFactory {
 
     /**
      * Builds an {@link HttpClient} routed through the configured proxy.
+     * <p>
+     * Goes through reactor-netty's proxy support rather than Azure's {@link com.azure.core.http.ProxyOptions}:
+     * Netty's handler sends the Basic credentials on the very first CONNECT, whereas Azure's is challenge-based
+     * and writes the request on the connection a proxy such as squid keeps open after a 407.
      *
      * @return empty when no proxy is configured or its type is {@code DIRECT}.
      */
@@ -98,31 +106,51 @@ public final class AzureClientFactory {
             return Optional.empty();
         }
 
-        return Optional.of(new NettyAsyncHttpClientBuilder().proxy(proxyOptions(proxy)).build());
+        validate(proxy);
+        boolean authenticated = StringUtils.isNotBlank(proxy.getUsername());
+        String nonProxyHosts = nonProxyHostsRegex(proxy.getNonProxyHosts());
+
+        reactor.netty.http.client.HttpClient reactorClient = reactor.netty.http.client.HttpClient.create()
+            .proxy(spec ->
+            {
+                var builder = spec
+                    .type(proxy.getType() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP)
+                    .host(proxy.getAddress())
+                    .port(proxy.getPort())
+                    .nonProxyHosts(nonProxyHosts);
+                if (authenticated) {
+                    builder.username(proxy.getUsername()).password(user -> proxy.getPassword());
+                }
+            });
+
+        // Configuration.NONE: env / JVM proxy settings must not override the explicit configuration
+        return Optional.of(new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE).build());
     }
 
-    static ProxyOptions proxyOptions(ProxyConfiguration proxy) {
+    private static void validate(ProxyConfiguration proxy) {
         if (StringUtils.isBlank(proxy.getAddress()) || proxy.getPort() == null || proxy.getPort() < 1 || proxy.getPort() > 65535) {
             throw new IllegalArgumentException("kestra.storage.azure.proxy.address and port (1-65535) are required when a proxy is configured");
         }
 
-        boolean hasUsername = StringUtils.isNotBlank(proxy.getUsername());
-        boolean hasPassword = StringUtils.isNotBlank(proxy.getPassword());
-        if (hasUsername != hasPassword) {
+        if (StringUtils.isNotBlank(proxy.getUsername()) != StringUtils.isNotBlank(proxy.getPassword())) {
             throw new IllegalArgumentException("kestra.storage.azure.proxy.username and password must be set together");
         }
+    }
 
-        ProxyOptions options = new ProxyOptions(
-            proxy.getType() == Proxy.Type.SOCKS ? ProxyOptions.Type.SOCKS5 : ProxyOptions.Type.HTTP,
-            new InetSocketAddress(proxy.getAddress(), proxy.getPort())
-        );
-        if (hasUsername) {
-            options.setCredentials(proxy.getUsername(), proxy.getPassword());
-        }
-
-        String nonProxyHosts = StringUtils.isBlank(proxy.getNonProxyHosts())
-            ? LOCAL_NON_PROXY_HOSTS
-            : LOCAL_NON_PROXY_HOSTS + "|" + proxy.getNonProxyHosts();
-        return options.setNonProxyHosts(nonProxyHosts);
+    /**
+     * Converts the JVM-style {@code |}-separated globs ({@code *} wildcard) plus the always-bypassed local
+     * identity endpoints into the anchored regex expected by reactor-netty.
+     */
+    static String nonProxyHostsRegex(String userHosts) {
+        String hosts = StringUtils.isBlank(userHosts) ? LOCAL_NON_PROXY_HOSTS : LOCAL_NON_PROXY_HOSTS + "|" + userHosts;
+        return Arrays.stream(hosts.split("\\|"))
+            .map(String::trim)
+            .filter(StringUtils::isNotEmpty)
+            .map(
+                glob -> "(" + Arrays.stream(glob.split("\\*", -1))
+                    .map(part -> part.isEmpty() ? "" : Pattern.quote(part))
+                    .collect(Collectors.joining(".*")) + ")"
+            )
+            .collect(Collectors.joining("|"));
     }
 }
