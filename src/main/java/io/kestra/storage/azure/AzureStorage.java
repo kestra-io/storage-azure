@@ -34,6 +34,7 @@ import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.storages.StorageObject;
 
 import io.swagger.v3.oas.annotations.Hidden;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.annotation.Nullable;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
@@ -74,6 +75,27 @@ public class AzureStorage implements AzureConfig, StorageInterface {
     private List<String> additionallyAllowedTenants;
 
     private String workloadIdentityClientId;
+
+    @Schema(
+        title = "Proxy configuration",
+        description = """
+            Route all Azure Blob Storage and Microsoft Entra ID traffic through a proxy, with optional Basic authentication.
+            Example:
+            ```yaml
+            kestra:
+              storage:
+                type: azure
+                azure:
+                  proxy:
+                    address: proxy.example.com
+                    port: 3128
+                    username: kestra
+                    password: secret
+                    nonProxyHosts: "*.internal.example.com"
+            ```
+            """
+    )
+    private ProxyConfiguration proxy;
 
     @Hidden
     @Getter(AccessLevel.PRIVATE)

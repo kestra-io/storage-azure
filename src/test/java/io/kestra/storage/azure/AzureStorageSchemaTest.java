@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 
 @KestraTest
@@ -27,5 +28,11 @@ class AzureStorageSchemaTest {
         var properties = (Map<String, Object>) schema.get("properties");
         assertThat(properties, hasKey("connectionString"));
         assertThat(properties, not(hasKey("blobContainerClient")));
+        assertThat(properties, hasKey("proxy"));
+
+        var defs = (Map<String, Object>) schema.get("$defs");
+        var proxyProperties = (Map<String, Object>) ((Map<String, Object>) defs.get(ProxyConfiguration.class.getName())).get("properties");
+        var password = (Map<String, Object>) proxyProperties.get("password");
+        assertThat(password.get("$secret"), is(true));
     }
 }

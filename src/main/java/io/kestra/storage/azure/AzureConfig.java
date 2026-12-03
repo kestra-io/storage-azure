@@ -70,4 +70,7 @@ public interface AzureConfig {
      */
     @PluginProperty(group = "advanced")
     String getWorkloadIdentityClientId();
+
+    @PluginProperty(group = "connection")
+    ProxyConfiguration getProxy();
 }
