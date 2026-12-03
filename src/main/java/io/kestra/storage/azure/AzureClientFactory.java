@@ -24,11 +24,11 @@ public final class AzureClientFactory {
     static final String LOCAL_NON_PROXY_HOSTS = "169.254.169.254|localhost|127.0.0.1";
 
     public static BlobContainerClient of(final AzureConfig config) {
-        BlobServiceClientBuilder builder = new BlobServiceClientBuilder()
+        var builder = new BlobServiceClientBuilder()
             .endpoint(config.getEndpoint());
 
         // One client shared by blob calls and token calls so both use the proxy
-        Optional<HttpClient> httpClient = proxyHttpClient(config);
+        var httpClient = proxyHttpClient(config);
         httpClient.ifPresent(builder::httpClient);
 
         if (config.getConnectionString() != null) {
@@ -46,7 +46,7 @@ public final class AzureClientFactory {
             builder.credential(getDefaultAzureCredential(config, httpClient));
         }
 
-        BlobServiceClient blobServiceClient = builder.buildClient();
+        var blobServiceClient = builder.buildClient();
 
         return blobServiceClient.getBlobContainerClient(config.getContainer());
     }
@@ -101,16 +101,16 @@ public final class AzureClientFactory {
      * @return empty when no proxy is configured or its type is {@code DIRECT}.
      */
     static Optional<HttpClient> proxyHttpClient(AzureConfig config) {
-        ProxyConfiguration proxy = config.getProxy();
+        var proxy = config.getProxy();
         if (proxy == null || proxy.getType() == Proxy.Type.DIRECT) {
             return Optional.empty();
         }
 
         validate(proxy);
-        boolean authenticated = StringUtils.isNotBlank(proxy.getUsername());
-        String nonProxyHosts = nonProxyHostsRegex(proxy.getNonProxyHosts());
+        var authenticated = StringUtils.isNotBlank(proxy.getUsername());
+        var nonProxyHosts = nonProxyHostsRegex(proxy.getNonProxyHosts());
 
-        reactor.netty.http.client.HttpClient reactorClient = reactor.netty.http.client.HttpClient.create()
+        var reactorClient = reactor.netty.http.client.HttpClient.create()
             .proxy(spec ->
             {
                 var builder = spec
@@ -142,7 +142,7 @@ public final class AzureClientFactory {
      * identity endpoints into the anchored regex expected by reactor-netty.
      */
     static String nonProxyHostsRegex(String userHosts) {
-        String hosts = StringUtils.isBlank(userHosts) ? LOCAL_NON_PROXY_HOSTS : LOCAL_NON_PROXY_HOSTS + "|" + userHosts;
+        var hosts = StringUtils.isBlank(userHosts) ? LOCAL_NON_PROXY_HOSTS : LOCAL_NON_PROXY_HOSTS + "|" + userHosts;
         return Arrays.stream(hosts.split("\\|"))
             .map(String::trim)
             .filter(StringUtils::isNotEmpty)

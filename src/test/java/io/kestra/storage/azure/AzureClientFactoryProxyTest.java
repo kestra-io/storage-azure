@@ -9,16 +9,19 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpMethod;
 import com.azure.core.http.HttpRequest;
 import com.azure.core.util.Context;
@@ -59,7 +62,7 @@ class AzureClientFactoryProxyTest {
 
     @Test
     void shouldSendCredentialsPreemptivelyOnFirstConnect() {
-        HttpClient client = AzureClientFactory.proxyHttpClient(config(proxy(null))).orElseThrow();
+        var client = AzureClientFactory.proxyHttpClient(config(proxy(null))).orElseThrow();
 
         assertThrows(
             Exception.class, () -> client.sendSync(
@@ -68,14 +71,14 @@ class AzureClientFactoryProxyTest {
         );
 
         assertFalse(proxyRequests.isEmpty());
-        assertTrue(proxyRequests.get(0).startsWith("CONNECT acct.blob.core.windows.net:443"), proxyRequests.get(0));
-        assertTrue(proxyRequests.get(0).endsWith("|" + EXPECTED_AUTH), "first CONNECT must carry credentials: " + proxyRequests.get(0));
+        assertTrue(proxyRequests.getFirst().startsWith("CONNECT acct.blob.core.windows.net:443"), proxyRequests.getFirst());
+        assertTrue(proxyRequests.getFirst().endsWith("|" + EXPECTED_AUTH), "first CONNECT must carry credentials: " + proxyRequests.getFirst());
         assertTrue(proxyRequests.stream().noneMatch(r -> !r.startsWith("CONNECT")), "no plain request may reach the proxy: " + proxyRequests);
     }
 
     @Test
     void shouldSurface407WhenPasswordIsWrong() {
-        HttpClient client = AzureClientFactory.proxyHttpClient(config(proxy(null).toBuilder().password("wrong-pass").build())).orElseThrow();
+        var client = AzureClientFactory.proxyHttpClient(config(proxy(null).toBuilder().password("wrong-pass").build())).orElseThrow();
 
         var ex = assertThrows(
             Exception.class, () -> client.sendSync(
@@ -83,7 +86,7 @@ class AzureClientFactoryProxyTest {
             )
         );
 
-        StringBuilder chain = new StringBuilder();
+        var chain = new StringBuilder();
         for (Throwable t = ex; t != null; t = t.getCause()) {
             chain.append(t.getMessage()).append('\n');
         }
@@ -95,7 +98,7 @@ class AzureClientFactoryProxyTest {
     @Test
     void shouldBypassProxyForNonProxyHosts() {
         // 127.0.0.1 is always a non-proxy host, user hosts are appended
-        HttpClient client = AzureClientFactory.proxyHttpClient(config(proxy("*.internal.example.com"))).orElseThrow();
+        var client = AzureClientFactory.proxyHttpClient(config(proxy("*.internal.example.com"))).orElseThrow();
 
         var response = client.sendSync(
             new HttpRequest(HttpMethod.GET, "http://127.0.0.1:" + stubSocket.getLocalPort() + "/"), Context.NONE
@@ -129,7 +132,7 @@ class AzureClientFactoryProxyTest {
 
     @Test
     void shouldConvertNonProxyHostsToRegex() {
-        var regex = java.util.regex.Pattern.compile(AzureClientFactory.nonProxyHostsRegex("*.internal.corp|foo.example.com"));
+        var regex = Pattern.compile(AzureClientFactory.nonProxyHostsRegex("*.internal.corp|foo.example.com"));
 
         for (String direct : List.of("169.254.169.254", "localhost", "127.0.0.1", "a.internal.corp", "foo.example.com")) {
             assertTrue(regex.matcher(direct).matches(), direct);
@@ -137,7 +140,49 @@ class AzureClientFactoryProxyTest {
         for (String proxied : List.of("acct.blob.core.windows.net", "internal.corp.evil.com", "fooXexample.com", "169x254x169x254")) {
             assertFalse(regex.matcher(proxied).matches(), proxied);
         }
-        assertTrue(java.util.regex.Pattern.compile(AzureClientFactory.nonProxyHostsRegex(null)).matcher("localhost").matches());
+        assertTrue(Pattern.compile(AzureClientFactory.nonProxyHostsRegex(null)).matcher("localhost").matches());
+    }
+
+    @Test
+    void shouldSpeakSocks5WithUsernamePasswordMethod() throws Exception {
+        try (var socks = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            var greeting = new CompletableFuture<byte[]>();
+            var acceptor = new Thread(() ->
+            {
+                try (var socket = socks.accept()) {
+                    socket.setSoTimeout((int) Duration.ofSeconds(10).toMillis());
+                    var in = socket.getInputStream();
+                    var header = in.readNBytes(2);
+                    var methods = in.readNBytes(header[1]);
+                    var received = new byte[2 + methods.length];
+                    System.arraycopy(header, 0, received, 0, 2);
+                    System.arraycopy(methods, 0, received, 2, methods.length);
+                    greeting.complete(received);
+                } catch (Exception e) {
+                    greeting.completeExceptionally(e);
+                }
+            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+
+            var proxy = proxy(null).toBuilder().type(Proxy.Type.SOCKS).port(socks.getLocalPort()).build();
+            var client = AzureClientFactory.proxyHttpClient(config(proxy)).orElseThrow();
+
+            // the "proxy" closes right after the greeting, so the request must fail
+            assertThrows(
+                Exception.class, () -> client.sendSync(
+                    new HttpRequest(HttpMethod.GET, "https://acct.blob.core.windows.net/"), Context.NONE
+                )
+            );
+
+            var bytes = greeting.get(10, TimeUnit.SECONDS);
+            assertEquals(0x05, bytes[0], "first byte must be the SOCKS5 version");
+            var offered = new ArrayList<Byte>();
+            for (int i = 2; i < bytes.length; i++) {
+                offered.add(bytes[i]);
+            }
+            assertTrue(offered.contains((byte) 0x02), "username/password method must be offered: " + offered);
+        }
     }
 
     @Test
@@ -159,7 +204,7 @@ class AzureClientFactoryProxyTest {
             )
         );
 
-        AzureStorage storage = JacksonMapper.ofJson().convertValue(map, AzureStorage.class);
+        var storage = JacksonMapper.ofJson().convertValue(map, AzureStorage.class);
 
         assertNotNull(storage.getProxy());
         assertEquals(Proxy.Type.HTTP, storage.getProxy().getType());
@@ -191,12 +236,12 @@ class AzureClientFactoryProxyTest {
 
     /** Minimal HTTP server: as a proxy it answers 407 until the expected Proxy-Authorization shows up. */
     private void startServer(ServerSocket server, boolean asProxy) {
-        Thread acceptor = new Thread(() ->
+        var acceptor = new Thread(() ->
         {
             while (!server.isClosed()) {
                 try {
-                    Socket socket = server.accept();
-                    Thread handler = new Thread(() -> handle(socket, asProxy));
+                    var socket = server.accept();
+                    var handler = new Thread(() -> handle(socket, asProxy));
                     handler.setDaemon(true);
                     handler.start();
                 } catch (IOException e) {
@@ -213,7 +258,7 @@ class AzureClientFactoryProxyTest {
             socket.setSoTimeout((int) Duration.ofSeconds(10).toMillis());
             var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
             while (true) {
-                String requestLine = reader.readLine();
+                var requestLine = reader.readLine();
                 if (requestLine == null) {
                     return;
                 }

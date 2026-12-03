@@ -55,8 +55,10 @@ public class ProxyConfiguration {
 
     @Schema(
         title = "Non-proxy hosts",
-        description = "Hosts that bypass the proxy, separated by `|` (same syntax as the JVM `http.nonProxyHosts` property, `*` wildcards allowed, e.g. `*.internal.example.com|10.0.0.1`). "
-            + "Local identity endpoints (`169.254.169.254`, `localhost`, `127.0.0.1`) always bypass the proxy."
+        description = """
+            Hosts that bypass the proxy, separated by `|` (same syntax as the JVM `http.nonProxyHosts` property, `*` wildcards allowed, e.g. `*.internal.example.com|10.0.0.1`).
+            Local identity endpoints (`169.254.169.254`, `localhost`, `127.0.0.1`) always bypass the proxy.
+            """
     )
     @PluginProperty(group = "connection")
     private String nonProxyHosts;
